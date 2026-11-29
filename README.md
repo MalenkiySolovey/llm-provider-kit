@@ -37,6 +37,12 @@ var exactIds = inventory.GetDeterministicSnapshot().Select(model => model.Id);
 
 `ProviderInspectionService` accepts an injected `IProviderCredentialSource`. Filesystem storage, signatures, vaults, routing, and application lifecycle remain host responsibilities.
 
+### Model capability observations
+
+A documented model-list recipe can declare `response.modelMetadata` (or `outputs.modelMetadata`). Use JSON pointers relative to each returned model object for `contextWindowPointer`, `reasoningEffortsPointer`, and `defaultReasoningEffortPointer`. The effort pointer reads advertised string values and preserves exact spelling, including provider-defined values. A reported default belongs to that model's advertised choices. Missing or malformed fields produce no observation.
+
+Discovery returns metadata by exact model ID and identifies complete inventories. A partial or paginated response preserves existing inventory entries. An empty response is authoritative only when the recipe declares `completeWhenEmpty` and the response has the expected list shape. The host ties observations to its connection, route, and credential revision and retains user overrides.
+
 ### New API token usage
 
 A trusted descriptor can opt into `new-api-token-usage` with an optional `keyUsage` recipe alongside its existing usage recipe. Set one bearer-authenticated GET request with a root-relative `path` or an exact HTTPS `url`. The planner checks that the target shares the active origin and is trusted. The transport rejects redirects for this strategy.

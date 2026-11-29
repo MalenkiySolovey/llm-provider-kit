@@ -35,6 +35,7 @@ public sealed class ProviderModelMetadata
 {
     public long? ContextWindow { get; set; }
     public string? ContextEvidence { get; set; }
+    public ModelReasoningCapabilities? Reasoning { get; set; }
     public Dictionary<string, ModelCapabilityEvidence> Capabilities { get; set; } = new(StringComparer.Ordinal);
 }
 
@@ -52,6 +53,45 @@ public sealed record ModelCapabilityEvidence(
         ModelCapabilityEvidenceState.ProbeFailed => false,
         _ => null,
     };
+}
+
+/// <summary>Provider-declared or explicitly supplied wire-level reasoning choices for one model.</summary>
+public sealed record ModelReasoningCapabilities(
+    IReadOnlyList<string> SupportedEfforts,
+    string? DefaultEffort,
+    ModelCapabilityEvidence Evidence)
+{
+    public static ModelReasoningCapabilities? FromObservation(IEnumerable<string?> efforts,
+        string? advertisedDefault, ModelCapabilityEvidence evidence)
+    {
+        ArgumentNullException.ThrowIfNull(efforts);
+        ArgumentNullException.ThrowIfNull(evidence);
+        var values = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var value in efforts.Take(33))
+        {
+            if (!IsEffortToken(value) || values.Count == 32 || !seen.Add(value!))
+            {
+                return null;
+            }
+
+            values.Add(value!);
+        }
+
+        if (values.Count == 0)
+        {
+            return null;
+        }
+
+        var defaultEffort = advertisedDefault is not null && seen.Contains(advertisedDefault)
+            ? advertisedDefault
+            : null;
+        return new ModelReasoningCapabilities(values.AsReadOnly(), defaultEffort, evidence);
+    }
+
+    private static bool IsEffortToken(string? value) =>
+        value is { Length: > 0 and <= 48 } && char.IsAsciiLetter(value[0]) &&
+        value.All(character => char.IsAsciiLetterOrDigit(character) || character is '_' or '-');
 }
 
 /// <summary>Application-neutral override bag; consumers own interpretation of each exact key.</summary>
@@ -82,7 +122,11 @@ public sealed class ProviderModelInventory
 
     public IEnumerable<ProviderModelItem> EnabledModels => Models.Where(model => model.Enabled);
 
-    public ModelInventoryMergeResult MergeDiscoveredModels(IEnumerable<string>? discoveredIds, DateTimeOffset? observedAt = null)
+    public ModelInventoryMergeResult MergeDiscoveredModels(IEnumerable<string>? discoveredIds, DateTimeOffset? observedAt = null) =>
+        MergeDiscoveredModels(discoveredIds, observedAt, markMissing: true);
+
+    public ModelInventoryMergeResult MergeDiscoveredModels(IEnumerable<string>? discoveredIds,
+        DateTimeOffset? observedAt, bool markMissing)
     {
         if (discoveredIds is null)
         {
@@ -128,9 +172,12 @@ public sealed class ProviderModelInventory
             added++;
         }
 
-        foreach (var item in Models)
+        if (markMissing)
         {
-            if (!seen.Contains(item.Id)) item.Availability = ModelAvailability.NotReported;
+            foreach (var item in Models)
+            {
+                if (!seen.Contains(item.Id)) item.Availability = ModelAvailability.NotReported;
+            }
         }
 
         return new ModelInventoryMergeResult(added, updated, Models.Count(IsManual), seen.Count);

@@ -3,7 +3,10 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 $solution = Join-Path $repoRoot 'Llm.ProviderKit.slnx'
 $feed = Join-Path $repoRoot 'artifacts/packages'
 $consumer = Join-Path $repoRoot 'examples/Llm.ProviderKit.PackageConsumer/Llm.ProviderKit.PackageConsumer.csproj'
-$package = Join-Path $feed 'Llm.ProviderKit.0.1.0-preview.7.nupkg'
+$project = Join-Path $repoRoot 'src/Llm.ProviderKit/Llm.ProviderKit.csproj'
+$packageVersion = ([xml](Get-Content -LiteralPath $project -Raw)).Project.PropertyGroup.Version
+$package = Join-Path $feed "Llm.ProviderKit.$packageVersion.nupkg"
+$priorCache = $env:NUGET_PACKAGES
 
 Push-Location $repoRoot
 try {
@@ -40,7 +43,7 @@ try {
         if ($null -eq $nuspecEntry) { throw 'Package does not contain a nuspec.' }
         $reader = [IO.StreamReader]::new($nuspecEntry.Open())
         try { [xml]$nuspec = $reader.ReadToEnd() } finally { $reader.Dispose() }
-        if ($nuspec.package.metadata.id -ne 'Llm.ProviderKit' -or $nuspec.package.metadata.version -ne '0.1.0-preview.7') {
+        if ($nuspec.package.metadata.id -ne 'Llm.ProviderKit' -or $nuspec.package.metadata.version -ne $packageVersion) {
             throw 'Package identity or version did not match the expected pin.'
         }
     }
@@ -48,8 +51,7 @@ try {
         $archive.Dispose()
     }
 
-    $globalPackageCache = Join-Path $env:USERPROFILE '.nuget/packages/llm.providerkit/0.1.0-preview.7'
-    if (Test-Path -LiteralPath $globalPackageCache) { Remove-Item -LiteralPath $globalPackageCache -Recurse -Force }
+    $env:NUGET_PACKAGES = Join-Path $repoRoot ('artifacts/package-consumer/' + [Guid]::NewGuid().ToString('N'))
     dotnet restore $consumer --configfile 'eng/NuGet.PackageSmoke.config' --force-evaluate
     if ($LASTEXITCODE -ne 0) { throw 'Package-only consumer restore failed.' }
     dotnet build $consumer -c Release --no-restore
@@ -63,5 +65,6 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Staged Git whitespace validation failed.' }
 }
 finally {
+    $env:NUGET_PACKAGES = $priorCache
     Pop-Location
 }

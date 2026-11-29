@@ -23,7 +23,15 @@ var provider = new ProviderDescriptor
             Status = CapabilityStatus.Supported,
             Strategy = "openai-models",
             Request = new RecipeRequest { Method = "GET", Path = "/models", Auth = "bearer" },
-            Response = new RecipeResponseMapping { Models = new JsonFieldMapping { JsonPath = "/data" } },
+            Response = new RecipeResponseMapping
+            {
+                Models = new JsonFieldMapping { JsonPath = "/data" },
+                ModelMetadata = new ModelMetadataMapping
+                {
+                    ReasoningEffortsPointer = "/efforts",
+                    DefaultReasoningEffortPointer = "/default",
+                },
+            },
         },
         Balance = new ProviderCapabilityRecipe { Status = CapabilityStatus.Unsupported },
         Usage = new ProviderCapabilityRecipe { Status = CapabilityStatus.Unsupported },
@@ -52,6 +60,9 @@ if (snapshot.Single(model => model.Id == "manual-only") is not { Enabled: true, 
     throw new InvalidOperationException("The unreported manual model was not preserved.");
 if (snapshot.Count(model => model.Id == "model") != 1 || merge.Added != 1)
     throw new InvalidOperationException("Exact model identifiers did not merge deterministically.");
+if (snapshot.Single(model => model.Id == "model").Metadata.Reasoning is not { DefaultEffort: "max" } reasoning ||
+    !reasoning.SupportedEfforts.SequenceEqual(["medium", "max"]))
+    throw new InvalidOperationException("The declared model-specific reasoning choices were not preserved.");
 
 var unsupported = new ProviderDescriptor { Id = "unsupported", DisplayName = "Unsupported", Capabilities = new ProviderCapabilities { Models = new ProviderCapabilityRecipe { Status = CapabilityStatus.Unsupported } } };
 var unsupportedResult = await inspector.InspectAsync(unsupported, "endpoint-1", "https://api.synthetic.test/v1");
@@ -72,7 +83,9 @@ internal sealed class SyntheticModelsHandler : HttpMessageHandler
             throw new InvalidOperationException("The inspection request did not match the synthetic route.");
         return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
         {
-            Content = new StringContent("{\"data\":[{\"id\":\"model:free\"},{\"id\":\"model\"}]}", System.Text.Encoding.UTF8, "application/json"),
+            Content = new StringContent("""
+                {"data":[{"id":"model:free"},{"id":"model","efforts":["medium","max"],"default":"max"}]}
+                """, System.Text.Encoding.UTF8, "application/json"),
         });
     }
 }

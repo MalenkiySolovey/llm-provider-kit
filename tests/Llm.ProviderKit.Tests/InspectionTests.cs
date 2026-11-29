@@ -50,6 +50,50 @@ public sealed class InspectionTests
     }
 
     [Fact]
+    public async Task ModelDiscoveryPreservesAdvertisedEffortsAndRejectsMalformedFacts()
+    {
+        using var client = new HttpClient(new ModelResponseHandler("""
+            {"data":[
+              {"id":"same-slug","meta":{"efforts":["minimal","max","future-mode"],"default":"max","context":32000}},
+              {"id":"invalid","meta":{"efforts":["high",42],"default":"high","context":-1}},
+              {"id":"bad-default","meta":{"efforts":["max"],"default":"high"}}
+            ],"has_more":true}
+            """));
+        using var inspector = new ProviderInspectionService(new ProviderProbePlanner(),
+            new SafeProviderHttpTransport(client), new ProviderProbeResponseMapper());
+        var provider = Provider();
+        provider.Capabilities.Models = new ProviderCapabilityRecipe
+        {
+            Status = CapabilityStatus.Supported,
+            Strategy = "openai-models",
+            Request = new RecipeRequest { Path = "/models" },
+            Response = new RecipeResponseMapping
+            {
+                ModelMetadata = new ModelMetadataMapping
+                {
+                    ReasoningEffortsPointer = "/meta/efforts",
+                    DefaultReasoningEffortPointer = "/meta/default",
+                    ContextWindowPointer = "/meta/context",
+                },
+            },
+        };
+
+        var result = await inspector.DiscoverModelsAsync(provider, "connection", "https://api.example.test/v1");
+
+        Assert.True(result.Succeeded);
+        Assert.False(result.ModelListComplete);
+        Assert.Equal(["same-slug", "invalid", "bad-default"], result.ModelIds);
+        var metadata = result.ModelMetadata["same-slug"];
+        Assert.Equal(32_000L, metadata.ContextWindow);
+        var reasoning = Assert.IsType<ModelReasoningCapabilities>(metadata.Reasoning);
+        Assert.Equal(["minimal", "max", "future-mode"], reasoning.SupportedEfforts);
+        Assert.Equal("max", reasoning.DefaultEffort);
+        Assert.Equal(ModelCapabilityEvidenceState.Declared, reasoning.Evidence.State);
+        Assert.Null(result.ModelMetadata["bad-default"].Reasoning?.DefaultEffort);
+        Assert.DoesNotContain("invalid", result.ModelMetadata.Keys);
+    }
+
+    [Fact]
     public async Task TransportBlocksUntrustedRedirectWithoutFollowingIt()
     {
         var handler = new RedirectHandler();
@@ -150,7 +194,7 @@ public sealed class InspectionTests
             Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"this is too long\":true}") });
     }
 
-    private sealed class ModelResponseHandler : HttpMessageHandler
+    private sealed class ModelResponseHandler(string body = "{\"data\":[{\"id\":\"model:free\"},{\"id\":\"model\"}]}") : HttpMessageHandler
     {
         public int RequestCount { get; private set; }
         public string? Authorization { get; private set; }
@@ -158,7 +202,7 @@ public sealed class InspectionTests
         {
             RequestCount++;
             Authorization = request.Headers.Authorization?.Parameter;
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("{\"data\":[{\"id\":\"model:free\"},{\"id\":\"model\"}]}") });
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(body) });
         }
     }
 

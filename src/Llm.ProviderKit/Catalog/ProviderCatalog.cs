@@ -206,6 +206,26 @@ public sealed class RecipeResponseMapping
 
     [JsonPropertyName("models")]
     public JsonFieldMapping? Models { get; set; }
+
+    [JsonPropertyName("modelMetadata")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ModelMetadataMapping? ModelMetadata { get; set; }
+}
+
+/// <summary>Optional pointers relative to each model object in the declared model list.</summary>
+public sealed class ModelMetadataMapping
+{
+    [JsonPropertyName("contextWindowPointer")]
+    public string? ContextWindowPointer { get; set; }
+
+    [JsonPropertyName("reasoningEffortsPointer")]
+    public string? ReasoningEffortsPointer { get; set; }
+
+    [JsonPropertyName("defaultReasoningEffortPointer")]
+    public string? DefaultReasoningEffortPointer { get; set; }
+
+    [JsonPropertyName("completeWhenEmpty")]
+    public bool CompleteWhenEmpty { get; set; }
 }
 
 public sealed class JsonFieldMapping

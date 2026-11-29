@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using Llm.ProviderKit.Catalog;
+using Llm.ProviderKit.Models;
 
 namespace Llm.ProviderKit.Inspection;
 
@@ -14,12 +15,97 @@ public sealed class ProviderProbeResponseMapper : IProviderProbeResponseMapper
 {
     public (bool Success, List<string>? ModelIds, string? Error) MapModels(ProbeHttpResponse response, string? jsonPath)
     {
-        ArgumentNullException.ThrowIfNull(response);
-        if (!response.Success || response.Json is null) return (false, null, response.Error ?? "No JSON response was available.");
-        return JsonPointerExtractor.TryExtractStringArray(response.Json.Value, jsonPath ?? "/data", out var models)
-            ? (true, models, null)
-            : (true, [], null);
+        var result = ReadModels(response, jsonPath);
+        return (result.Succeeded, result.Succeeded ? result.ModelIds.ToList() : null, result.Error);
     }
+
+    internal static ModelDiscoveryObservation ReadModels(ProbeHttpResponse response, string? jsonPath,
+        ModelMetadataMapping? metadata = null, ModelCapabilityEvidence? evidence = null)
+    {
+        ArgumentNullException.ThrowIfNull(response);
+        if (!response.Success || response.Json is not { } root)
+        {
+            return new ModelDiscoveryObservation(false, [], new(), false, response.Error ?? "No JSON response was available.");
+        }
+
+        if (!JsonPointerExtractor.TryResolvePointer(root, jsonPath ?? "/data", out var data) ||
+            data.ValueKind != JsonValueKind.Array)
+        {
+            return new ModelDiscoveryObservation(false, [], new(), false, "The model response did not contain the declared list.");
+        }
+
+        var ids = new List<string>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        var facts = new Dictionary<string, ProviderModelMetadata>(StringComparer.Ordinal);
+        var complete = !HasContinuation(root) && response.StatusCode == 200;
+        foreach (var item in data.EnumerateArray())
+        {
+            var id = item.ValueKind switch
+            {
+                JsonValueKind.String => item.GetString(),
+                JsonValueKind.Object => ReadString(item, "/id"),
+                _ => null,
+            };
+            if (string.IsNullOrWhiteSpace(id))
+            {
+                complete = false;
+                continue;
+            }
+
+            if (!seen.Add(id))
+            {
+                facts.Remove(id);
+                complete = false;
+                continue;
+            }
+
+            ids.Add(id);
+            if (metadata is not null && evidence is not null && ReadMetadata(item, metadata, evidence) is { } model)
+            {
+                facts.Add(id, model);
+            }
+        }
+
+        return new ModelDiscoveryObservation(true, ids, facts, complete &&
+            (ids.Count > 0 || metadata?.CompleteWhenEmpty == true), null);
+    }
+
+    private static ProviderModelMetadata? ReadMetadata(JsonElement item, ModelMetadataMapping mapping,
+        ModelCapabilityEvidence evidence)
+    {
+        if (item.ValueKind != JsonValueKind.Object) return null;
+        long? window = mapping.ContextWindowPointer is { } contextPointer &&
+            JsonPointerExtractor.TryResolvePointer(item, contextPointer, out var context) &&
+            context.ValueKind == JsonValueKind.Number && context.TryGetInt64(out var tokens) && tokens > 0
+            ? tokens
+            : null;
+        ModelReasoningCapabilities? reasoning = null;
+        if (mapping.ReasoningEffortsPointer is { } effortsPointer &&
+            JsonPointerExtractor.TryResolvePointer(item, effortsPointer, out var efforts) &&
+            efforts.ValueKind == JsonValueKind.Array)
+        {
+            reasoning = ModelReasoningCapabilities.FromObservation(
+                efforts.EnumerateArray().Select(value => value.ValueKind == JsonValueKind.String ? value.GetString() : null),
+                ReadString(item, mapping.DefaultReasoningEffortPointer), evidence);
+        }
+
+        return window is not null || reasoning is not null
+            ? new ProviderModelMetadata { ContextWindow = window, ContextEvidence = window is not null ? evidence.Source : null, Reasoning = reasoning }
+            : null;
+    }
+
+    private static string? ReadString(JsonElement root, string? pointer) =>
+        pointer is not null && JsonPointerExtractor.TryResolvePointer(root, pointer, out var value) &&
+        value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+
+    private static bool HasContinuation(JsonElement root) =>
+        root.ValueKind == JsonValueKind.Object &&
+        ((root.TryGetProperty("has_more", out var more) && more.ValueKind != JsonValueKind.False) ||
+         (root.TryGetProperty("next_cursor", out var cursor) && cursor.ValueKind != JsonValueKind.Null) ||
+         (root.TryGetProperty("next", out var next) && next.ValueKind != JsonValueKind.Null));
+
+    internal sealed record ModelDiscoveryObservation(bool Succeeded, IReadOnlyList<string> ModelIds,
+        Dictionary<string, ProviderModelMetadata> Metadata, bool IsComplete, string? Error);
 
     public ProviderBillingFacts MapBilling(IReadOnlyDictionary<string, ProbeHttpResponse> responses, RecipeResponseMapping? mapping)
     {

@@ -1,4 +1,5 @@
 using Llm.ProviderKit.Catalog;
+using Llm.ProviderKit.Models;
 
 namespace Llm.ProviderKit.Inspection;
 
@@ -11,6 +12,9 @@ public sealed record ProviderInspectionResult(
     string? Error)
 {
     public ProviderMetricSnapshot MetricSnapshot { get; init; } = new() { ObservedAt = ObservedAt };
+    public IReadOnlyDictionary<string, ProviderModelMetadata> ModelMetadata { get; init; } =
+        new Dictionary<string, ProviderModelMetadata>(StringComparer.Ordinal);
+    public bool ModelListComplete { get; init; }
 }
 
 /// <summary>Executes bounded declarative GET/HEAD probes without owning credentials or application state.</summary>
@@ -73,7 +77,7 @@ public sealed class ProviderInspectionService : IDisposable
             return response;
         }
 
-        var models = new List<string>();
+        ProviderProbeResponseMapper.ModelDiscoveryObservation? modelDiscovery = null;
         var modelsRecipe = descriptor.Capabilities.Models;
         if (modelsRecipe.Status == CapabilityStatus.Supported)
         {
@@ -86,10 +90,9 @@ public sealed class ProviderInspectionService : IDisposable
             else
             {
                 var response = await SendOnceAsync(planned.Plan).ConfigureAwait(false);
-                var mapped = _mapper.MapModels(response, planned.Plan.ModelsPointer);
-                capabilities["models"] = mapped.Success ? CapabilityStatus.Supported : CapabilityStatus.Unknown;
-                if (mapped.ModelIds is not null) models.AddRange(mapped.ModelIds);
-                if (mapped.Error is not null) errors.Add(mapped.Error);
+                modelDiscovery = ReadModelDiscovery(descriptor, modelsRecipe, planned.Plan, response, DateTimeOffset.UtcNow);
+                capabilities["models"] = modelDiscovery.Succeeded ? CapabilityStatus.Supported : CapabilityStatus.Unknown;
+                if (modelDiscovery.Error is not null) errors.Add(modelDiscovery.Error);
             }
         }
 
@@ -156,11 +159,13 @@ public sealed class ProviderInspectionService : IDisposable
 
         var hasSuccess = cache.Values.Any(response => response.Success);
         var finishedAt = DateTimeOffset.UtcNow;
-        return new ProviderInspectionResult(hasSuccess, models, capabilities,
+        return new ProviderInspectionResult(hasSuccess, modelDiscovery?.ModelIds ?? [], capabilities,
             new ProviderBillingFacts(balance, used, limit, remaining, currency), finishedAt,
             errors.FirstOrDefault())
         {
             MetricSnapshot = MergeMetricSnapshots(metricSnapshots, finishedAt, errors.FirstOrDefault()),
+            ModelMetadata = modelDiscovery?.Metadata ?? new(StringComparer.Ordinal),
+            ModelListComplete = modelDiscovery?.IsComplete == true,
         };
     }
 
@@ -190,12 +195,17 @@ public sealed class ProviderInspectionService : IDisposable
         var credential = _credentials is null ? null : await _credentials.GetAsync(
             new ProviderCredentialRequest(descriptor.Id, endpointId), cancellationToken).ConfigureAwait(false);
         var response = await _transport.SendAsync(planned.Plan, descriptor, credential, cancellationToken).ConfigureAwait(false);
-        var mapped = _mapper.MapModels(response, planned.Plan.ModelsPointer);
-        return new ProviderInspectionResult(mapped.Success, mapped.ModelIds ?? [],
+        var observedAt = DateTimeOffset.UtcNow;
+        var mapped = ReadModelDiscovery(descriptor, recipe, planned.Plan, response, observedAt);
+        return new ProviderInspectionResult(mapped.Succeeded, mapped.ModelIds,
             new Dictionary<string, CapabilityStatus>(StringComparer.OrdinalIgnoreCase)
             {
-                ["models"] = mapped.Success ? CapabilityStatus.Supported : CapabilityStatus.Unknown,
-            }, new ProviderBillingFacts(), DateTimeOffset.UtcNow, mapped.Error);
+                ["models"] = mapped.Succeeded ? CapabilityStatus.Supported : CapabilityStatus.Unknown,
+            }, new ProviderBillingFacts(), observedAt, mapped.Error)
+        {
+            ModelMetadata = mapped.Metadata,
+            ModelListComplete = mapped.IsComplete,
+        };
     }
 
     public async Task<ProviderInspectionResult> DiscoverUnknownModelsAsync(string endpointId, string baseUrl,
@@ -207,14 +217,17 @@ public sealed class ProviderInspectionService : IDisposable
         var credential = _credentials is null ? null : await _credentials.GetAsync(
             new ProviderCredentialRequest(providerIdentity ?? "generic-unknown", endpointId), cancellationToken).ConfigureAwait(false);
         var response = await _transport.SendAsync(planned.Plan, planned.SyntheticDescriptor, credential, cancellationToken).ConfigureAwait(false);
-        var mapped = _mapper.MapModels(response, planned.Plan.ModelsPointer);
-        return new ProviderInspectionResult(mapped.Success, mapped.ModelIds ?? [],
+        var mapped = ProviderProbeResponseMapper.ReadModels(response, planned.Plan.ModelsPointer);
+        return new ProviderInspectionResult(mapped.Succeeded, mapped.ModelIds,
             new Dictionary<string, CapabilityStatus>(StringComparer.OrdinalIgnoreCase)
             {
-                ["models"] = mapped.Success ? CapabilityStatus.Supported : CapabilityStatus.Unknown,
+                ["models"] = mapped.Succeeded ? CapabilityStatus.Supported : CapabilityStatus.Unknown,
                 ["balance"] = CapabilityStatus.Unknown,
                 ["usage"] = CapabilityStatus.Unknown,
-            }, new ProviderBillingFacts(), DateTimeOffset.UtcNow, mapped.Error);
+            }, new ProviderBillingFacts(), DateTimeOffset.UtcNow, mapped.Error)
+        {
+            ModelListComplete = mapped.IsComplete,
+        };
     }
 
     /// <summary>Inspects an unknown OpenAI-compatible host without guessing billing paths.</summary>
@@ -242,10 +255,10 @@ public sealed class ProviderInspectionService : IDisposable
         }
 
         var modelResponse = await SendOnceAsync(planned.Plan).ConfigureAwait(false);
-        var mapped = _mapper.MapModels(modelResponse, planned.Plan.ModelsPointer);
+        var mapped = ProviderProbeResponseMapper.ReadModels(modelResponse, planned.Plan.ModelsPointer);
         var capabilities = new Dictionary<string, CapabilityStatus>(StringComparer.OrdinalIgnoreCase)
         {
-            ["models"] = mapped.Success ? CapabilityStatus.Supported : CapabilityStatus.Unknown,
+            ["models"] = mapped.Succeeded ? CapabilityStatus.Supported : CapabilityStatus.Unknown,
             ["balance"] = CapabilityStatus.Unknown,
             ["usage"] = CapabilityStatus.Unknown,
         };
@@ -305,12 +318,23 @@ public sealed class ProviderInspectionService : IDisposable
         }
 
         var finishedAt = DateTimeOffset.UtcNow;
-        return new ProviderInspectionResult(mapped.Success, mapped.ModelIds ?? [], capabilities,
+        return new ProviderInspectionResult(mapped.Succeeded, mapped.ModelIds, capabilities,
             new ProviderBillingFacts(balance, used, limit, remaining, currency), finishedAt,
             billingError ?? mapped.Error ?? modelResponse.Error)
         {
             MetricSnapshot = MergeMetricSnapshots(metricSnapshots, finishedAt, billingError),
+            ModelListComplete = mapped.IsComplete,
         };
+    }
+
+    private static ProviderProbeResponseMapper.ModelDiscoveryObservation ReadModelDiscovery(
+        ProviderDescriptor descriptor, ProviderCapabilityRecipe recipe, ProviderProbePlan plan,
+        ProbeHttpResponse response, DateTimeOffset observedAt)
+    {
+        var mapping = (recipe.Outputs ?? recipe.Response)?.ModelMetadata;
+        var evidence = new ModelCapabilityEvidence(ModelCapabilityEvidenceState.Declared,
+            $"{descriptor.Id}:models", observedAt);
+        return ProviderProbeResponseMapper.ReadModels(response, plan.ModelsPointer, mapping, evidence);
     }
 
     private async Task<RecipeExecution> ExecuteRecipeAsync(ProviderDescriptor descriptor, string baseUrl,
