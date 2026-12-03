@@ -18,7 +18,7 @@ public sealed record ProviderInspectionResult(
 }
 
 /// <summary>Executes bounded declarative GET/HEAD probes without owning credentials or application state.</summary>
-public sealed class ProviderInspectionService : IDisposable
+public sealed partial class ProviderInspectionService : IDisposable
 {
     private const int MaxRequestsPerRecipe = 8;
     private const int MaxGenericBillingStrategies = 8;

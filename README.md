@@ -51,6 +51,12 @@ When `keyUsage.quotaDisplay` is present, ProviderKit calculates `raw quota / raw
 
 The snapshot reports finite grant, remaining quota and usage in raw `quota-units` scoped to the API key. An unlimited key has a live `QuotaLimit` metric with `IsUnlimited = true` and a null value. Key expiry, when supplied, appears in `ExpiresAt`. Read account balance from a separate, explicitly mapped account observation. [New API token usage](https://docs.newapi.pro/en/docs/api/management/token-management/usage-token-get)
 
+### New API account history
+
+An application explicitly configured for a New API deployment can call `ReadNewApiAccountHistoryAsync` with the authorized user ID and a separate `IProviderCredentialSource` for that user's access token. The method sends a bearer GET to `/api/log/self` on the active trusted HTTPS origin and rejects redirects. It never uses the inspector's inference credentials, guesses provider support, or sends a credential in the query.
+
+The requested interval includes its start and excludes its end. At most eight 50-row pages are read from a period of up to 31 days. `Availability` and `Issue` describe the coverage of the accessible logs, including interrupted pagination and missing stable request IDs. The records keep charges and refunds in provider quota units, with account scope and optional key, model and token counts. Application code can group them by date, model or key before calling `ProviderUsageAggregation.Sum`. A verified empty log is represented by a live history with no records. New API forks can expose different routes or privileges. [New API user logs](https://github.com/QuantumNous/new-api-docs/blob/main/docs/en/api/fei-log.md#get-my-logs)
+
 ## JSON command
 
 Build `Llm.ProviderKit.Cli`, then send a versioned request to `llm-provider --json` on stdin:

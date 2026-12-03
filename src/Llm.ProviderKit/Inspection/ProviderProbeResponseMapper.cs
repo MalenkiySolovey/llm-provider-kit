@@ -201,7 +201,7 @@ public sealed class ProviderProbeResponseMapper : IProviderProbeResponseMapper
         };
 
         if (TryMapOpenRouterKey(descriptor, activeBaseUrl, recipe, mapping, facts, observedAt,
-                responses.Values.Any(response => response.Success), metrics))
+                responses, metrics))
         {
             var availability = ResolveMetricAvailability(metrics, responseFailure,
                 expectedFields.Values.Any(field => field is not null));
@@ -346,19 +346,67 @@ public sealed class ProviderProbeResponseMapper : IProviderProbeResponseMapper
     }
 
     private static bool TryMapOpenRouterKey(ProviderDescriptor descriptor, string? activeBaseUrl, ProviderCapabilityRecipe recipe,
-        RecipeResponseMapping mapping, ProviderBillingFacts facts, DateTimeOffset observedAt, bool hasSuccessfulResponse,
-        ICollection<ProviderMetric> metrics)
+        RecipeResponseMapping mapping, ProviderBillingFacts facts, DateTimeOffset observedAt,
+        IReadOnlyDictionary<string, ProbeHttpResponse> responses,
+        List<ProviderMetric> metrics)
     {
         if (!descriptor.Id.Equals("openrouter", StringComparison.OrdinalIgnoreCase) ||
             !IsExactRequest(descriptor, activeBaseUrl, recipe, "openrouter.ai", "/api/v1/key", exactPath: true) ||
             mapping.Used?.JsonPath != "/data/usage" || mapping.Limit?.JsonPath != "/data/limit" ||
             !string.Equals(mapping.Currency?.Literal, "USD", StringComparison.OrdinalIgnoreCase)) return false;
 
+        var response = responses.Count == 1 ? responses.Values.Single() : null;
+        var data = response is { Success: true, Json: { ValueKind: JsonValueKind.Object } json } &&
+            json.TryGetProperty("data", out var payload) && payload.ValueKind == JsonValueKind.Object
+                ? payload
+                : default;
+        var unit = ProviderMetricUnit.Currency("USD");
+        const string source = "openrouter:/api/v1/key";
         AddKnownMetric(metrics, "api-key-spending", ProviderMetricKind.Spending, facts.Used,
-            ProviderMetricScope.ApiKey, ProviderMetricUnit.Currency("USD"), observedAt, "openrouter:/api/v1/key", hasSuccessfulResponse);
-        AddKnownMetric(metrics, "api-key-allowance", ProviderMetricKind.QuotaLimit, facts.Limit,
-            ProviderMetricScope.ApiKey, ProviderMetricUnit.Currency("USD"), observedAt, "openrouter:/api/v1/key", hasSuccessfulResponse);
+            ProviderMetricScope.ApiKey, unit, observedAt, source, response?.Success == true);
+        var expiresAt = data.ValueKind == JsonValueKind.Object && data.TryGetProperty("expires_at", out var expiry) &&
+            expiry.ValueKind == JsonValueKind.String && expiry.TryGetDateTimeOffset(out var timestamp)
+                ? timestamp
+                : (DateTimeOffset?)null;
+        var unlimited = facts.Used.HasValue && data.ValueKind == JsonValueKind.Object &&
+            data.TryGetProperty("limit", out var limit) && limit.ValueKind == JsonValueKind.Null;
+        if (facts.Limit.HasValue || unlimited)
+            metrics.Add(KeyMetric("api-key-allowance", ProviderMetricKind.QuotaLimit, facts.Limit) with { IsUnlimited = unlimited });
+        if (!unlimited && ReadValue("limit_remaining") is { } remaining)
+            metrics.Add(KeyMetric("api-key-quota-remaining", ProviderMetricKind.QuotaRemaining, remaining));
+
+        AddPeriod("usage_daily", "daily", ProviderMetricPeriodSemantics.CalendarDay);
+        AddPeriod("usage_weekly", "weekly", ProviderMetricPeriodSemantics.CalendarWeek);
+        AddPeriod("usage_monthly", "monthly", ProviderMetricPeriodSemantics.CalendarMonth);
         return true;
+
+        decimal? ReadValue(string field) => data.ValueKind == JsonValueKind.Object &&
+            data.TryGetProperty(field, out var value) && ProviderMetricNormalizer.TryParseDecimal(value, out var number)
+                ? number
+                : null;
+
+        ProviderMetric KeyMetric(string id, ProviderMetricKind kind, decimal? value) => new()
+        {
+            Id = id,
+            Kind = kind,
+            Value = value,
+            Availability = ProviderMetricAvailability.Live,
+            Scope = ProviderMetricScope.ApiKey,
+            Unit = unit,
+            Source = source,
+            ObservedAt = observedAt,
+            ExpiresAt = expiresAt,
+        };
+
+        void AddPeriod(string field, string period, ProviderMetricPeriodSemantics semantics)
+        {
+            if (ReadValue(field) is { } value)
+                metrics.Add(KeyMetric($"api-key-spending-{period}", ProviderMetricKind.Spending, value) with
+                {
+                    Period = period,
+                    PeriodSemantics = semantics,
+                });
+        }
     }
 
     private static bool TryMapHeJuUsage(ProviderDescriptor descriptor, string? activeBaseUrl, string capability, ProviderCapabilityRecipe recipe,

@@ -4,9 +4,9 @@
     "net10.0": {
       "Llm.ProviderKit": {
         "type": "Direct",
-        "requested": "[0.1.0-preview.8, )",
-        "resolved": "0.1.0-preview.8",
-        "contentHash": "k6t7042QSA0yrwDfj8HO7gZxbvmb1sTzCXSgAeJ2z2CvNDZTKxHApH9GaowNjq5EfiDplmOPY5LKZUxReCR0nA=="
+        "requested": "[0.1.0-preview.9, )",
+        "resolved": "0.1.0-preview.9",
+        "contentHash": "+PNQGPrzkhUP1z4x0YW8fuXxFN0H/J9Va7/2rVduQwv70kDI9Lbst9Fos6bQkpCBBISYJTqZmG5DxKqLvrS+0w=="
       }
     }
   }

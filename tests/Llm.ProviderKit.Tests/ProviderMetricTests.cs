@@ -66,7 +66,10 @@ public sealed class ProviderMetricTests
     [Fact]
     public async Task SignedOpenRouterStyleRecipeProducesKeySpendingAndAllowanceButNoAccountBalance()
     {
-        var handler = new JsonHandler(_ => (HttpStatusCode.OK, """{"data":{"usage":25.50,"limit":100}}"""));
+        var handler = new JsonHandler(_ => (HttpStatusCode.OK, """
+            {"data":{"usage":25.50,"limit":100,"limit_remaining":86.25,"usage_daily":3.25,
+              "usage_weekly":7,"usage_monthly":12.50,"expires_at":"2027-01-01T00:00:00Z"}}
+            """));
         using var client = new HttpClient(handler);
         using var transport = new SafeProviderHttpTransport(client);
         var credentials = new InMemoryProviderCredentialSource([("openrouter", "endpoint", "synthetic-token")]);
@@ -91,14 +94,42 @@ public sealed class ProviderMetricTests
         Assert.Equal(100m, result.Billing.Limit);
         Assert.Equal(ProviderMetricAvailability.Unknown, result.MetricSnapshot.BalanceAvailability);
         Assert.Equal(ProviderMetricAvailability.Live, result.MetricSnapshot.UsageAvailability);
-        var spending = Assert.Single(result.MetricSnapshot.Metrics, metric => metric.Kind == ProviderMetricKind.Spending);
+        var spending = Assert.Single(result.MetricSnapshot.Metrics, metric => metric.Id == "api-key-spending");
         var allowance = Assert.Single(result.MetricSnapshot.Metrics, metric => metric.Kind == ProviderMetricKind.QuotaLimit);
         Assert.Equal(ProviderMetricScope.ApiKey, spending.Scope);
         Assert.Equal(ProviderMetricScope.ApiKey, allowance.Scope);
         Assert.Equal(ProviderMetricUnit.Currency("USD"), spending.Unit);
         Assert.Equal(ProviderMetricUnit.Currency("USD"), allowance.Unit);
         Assert.DoesNotContain(result.MetricSnapshot.Metrics, metric => metric.Kind == ProviderMetricKind.AvailableBalance);
-        Assert.DoesNotContain(result.MetricSnapshot.Metrics, metric => metric.Kind == ProviderMetricKind.QuotaRemaining);
+        var remaining = Assert.Single(result.MetricSnapshot.Metrics, metric => metric.Kind == ProviderMetricKind.QuotaRemaining);
+        Assert.Equal(86.25m, remaining.Value);
+        Assert.Equal(DateTimeOffset.Parse("2027-01-01T00:00:00Z", CultureInfo.InvariantCulture), remaining.ExpiresAt);
+        var periodAmounts = result.MetricSnapshot.Metrics.Where(metric => metric.Period is not null)
+            .ToDictionary(metric => metric.PeriodSemantics, metric => metric.Value);
+        Assert.Equal(3.25m, periodAmounts[ProviderMetricPeriodSemantics.CalendarDay]);
+        Assert.Equal(7m, periodAmounts[ProviderMetricPeriodSemantics.CalendarWeek]);
+        Assert.Equal(12.50m, periodAmounts[ProviderMetricPeriodSemantics.CalendarMonth]);
+    }
+
+    [Theory]
+    [InlineData("\"limit\":null,", true)]
+    [InlineData("", false)]
+    public void OpenRouterOnlyTreatsAnExplicitNullLimitAsUnlimited(string limitField, bool unlimited)
+    {
+        using var document = JsonDocument.Parse("{\"data\":{" + limitField + "\"usage\":0,\"limit_remaining\":null}}");
+        var mapping = new RecipeResponseMapping
+        {
+            Used = new JsonFieldMapping { JsonPath = "/data/usage" },
+            Limit = new JsonFieldMapping { JsonPath = "/data/limit" },
+            Currency = new CurrencyMapping { Literal = "USD" },
+        };
+        const string baseUrl = "https://openrouter.ai/api/v1";
+        var snapshot = new ProviderProbeResponseMapper().MapMetrics(Descriptor("openrouter", "openrouter.ai", baseUrl),
+            "usage", SupportedRecipe(mapping, url: baseUrl + "/key"),
+            Response(document.RootElement), ObservedAt, activeBaseUrl: baseUrl);
+
+        Assert.Equal(unlimited, snapshot.Metrics.Any(metric => metric.IsUnlimited));
+        Assert.DoesNotContain(snapshot.Metrics, metric => metric.Kind is ProviderMetricKind.QuotaRemaining or ProviderMetricKind.AvailableBalance);
     }
 
     [Fact]
