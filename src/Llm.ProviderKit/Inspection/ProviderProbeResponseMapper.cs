@@ -89,9 +89,36 @@ public sealed class ProviderProbeResponseMapper : IProviderProbeResponseMapper
                 ReadString(item, mapping.DefaultReasoningEffortPointer), evidence);
         }
 
-        return window is not null || reasoning is not null
-            ? new ProviderModelMetadata { ContextWindow = window, ContextEvidence = window is not null ? evidence.Source : null, Reasoning = reasoning }
-            : null;
+        var vision = ReadVision(item, mapping.InputModalitiesPointer, evidence);
+        if (window is null && reasoning is null && vision is null) return null;
+        var model = new ProviderModelMetadata
+        {
+            ContextWindow = window,
+            ContextEvidence = window is not null ? evidence.Source : null,
+            Reasoning = reasoning,
+        };
+        if (vision is not null) model.Capabilities.Add(ProviderModelMetadata.VisionCapability, vision);
+        return model;
+    }
+
+    private static ModelCapabilityEvidence? ReadVision(JsonElement item, string? pointer, ModelCapabilityEvidence evidence)
+    {
+        if (pointer is null || !JsonPointerExtractor.TryResolvePointer(item, pointer, out var modalities) ||
+            modalities.ValueKind != JsonValueKind.Array || modalities.GetArrayLength() is < 1 or > 2)
+            return null;
+
+        var text = false;
+        var image = false;
+        foreach (var modality in modalities.EnumerateArray())
+        {
+            if (modality.ValueKind != JsonValueKind.String) return null;
+            if (modality.ValueEquals("text") && !text) text = true;
+            else if (modality.ValueEquals("image") && !image) image = true;
+            else return null;
+        }
+
+        if (!text) return null;
+        return image ? evidence : evidence with { State = ModelCapabilityEvidenceState.DeclaredUnsupported };
     }
 
     private static string? ReadString(JsonElement root, string? pointer) =>

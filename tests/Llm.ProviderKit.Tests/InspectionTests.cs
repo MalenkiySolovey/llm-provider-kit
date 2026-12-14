@@ -108,6 +108,42 @@ public sealed class InspectionTests
         Assert.Equal("synthetic-secret", handler.FirstAuthorization);
     }
 
+    [Theory]
+    [InlineData("[\"image\",\"text\"]", true)]
+    [InlineData("[\"text\"]", false)]
+    [InlineData("null", null)]
+    [InlineData("[]", null)]
+    [InlineData("[\"image\"]", null)]
+    [InlineData("[\"text\",42]", null)]
+    [InlineData("[\"text\",\"text\"]", null)]
+    public async Task DiscoveryReadsVisionOnlyFromAnExhaustiveMappedList(string modalities, bool? supported)
+    {
+        using var client = new HttpClient(new ModelResponseHandler($$"""
+            {"data":[{"id":"fixture","modalities":{{modalities}}}]}
+            """));
+        using var inspector = new ProviderInspectionService(new ProviderProbePlanner(),
+            new SafeProviderHttpTransport(client), new ProviderProbeResponseMapper());
+        var provider = Provider();
+        provider.Capabilities.Models = new ProviderCapabilityRecipe
+        {
+            Status = CapabilityStatus.Supported,
+            Strategy = "openai-models",
+            Request = new RecipeRequest { Path = "/models" },
+            Response = new RecipeResponseMapping
+            {
+                ModelMetadata = new ModelMetadataMapping { InputModalitiesPointer = "/modalities" },
+            },
+        };
+
+        var result = await inspector.DiscoverModelsAsync(provider, "connection", "https://api.example.test/v1");
+
+        Assert.True(result.Succeeded);
+        var evidence = result.ModelMetadata.GetValueOrDefault("fixture")?.Capabilities
+            .GetValueOrDefault(ProviderModelMetadata.VisionCapability);
+        Assert.Equal(supported, evidence?.Supported);
+        if (supported is not null) Assert.False(string.IsNullOrWhiteSpace(evidence?.Source));
+    }
+
     [Fact]
     public async Task TransportEnforcesResponseSizeLimit()
     {

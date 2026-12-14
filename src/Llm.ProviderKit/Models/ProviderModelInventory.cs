@@ -33,13 +33,14 @@ public sealed record ModelInventoryMergeResult(int ModelsAdded, int ModelsUpdate
 /// <summary>Explicit model metadata and extension facts. Unknown facts remain unknown.</summary>
 public sealed class ProviderModelMetadata
 {
+    public const string VisionCapability = "vision";
     public long? ContextWindow { get; set; }
     public string? ContextEvidence { get; set; }
     public ModelReasoningCapabilities? Reasoning { get; set; }
     public Dictionary<string, ModelCapabilityEvidence> Capabilities { get; set; } = new(StringComparer.Ordinal);
 }
 
-public enum ModelCapabilityEvidenceState { Unknown = 0, Documented = 1, Declared = 2, ProbePassed = 3, ProbeFailed = 4 }
+public enum ModelCapabilityEvidenceState { Unknown = 0, Documented = 1, Declared = 2, ProbePassed = 3, ProbeFailed = 4, DeclaredUnsupported = 5 }
 
 public sealed record ModelCapabilityEvidence(
     ModelCapabilityEvidenceState State,
@@ -50,7 +51,7 @@ public sealed record ModelCapabilityEvidence(
     public bool? Supported => State switch
     {
         ModelCapabilityEvidenceState.Documented or ModelCapabilityEvidenceState.Declared or ModelCapabilityEvidenceState.ProbePassed => true,
-        ModelCapabilityEvidenceState.ProbeFailed => false,
+        ModelCapabilityEvidenceState.ProbeFailed or ModelCapabilityEvidenceState.DeclaredUnsupported => false,
         _ => null,
     };
 }

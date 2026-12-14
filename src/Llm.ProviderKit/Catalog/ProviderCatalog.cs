@@ -221,6 +221,9 @@ public sealed class ModelMetadataMapping
     [JsonPropertyName("reasoningEffortsPointer")]
     public string? ReasoningEffortsPointer { get; set; }
 
+    /// <summary>Pointer to an authoritative, exhaustive text/image input modality list on each model.</summary>
+    public string? InputModalitiesPointer { get; set; }
+
     [JsonPropertyName("defaultReasoningEffortPointer")]
     public string? DefaultReasoningEffortPointer { get; set; }
 
